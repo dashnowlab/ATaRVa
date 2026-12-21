@@ -5,6 +5,10 @@
 - haplocluster_reads: SNP selection for a locus (window bounds are strict, coverage >= 3,
   base-quality and min-coverage checks) is pinned via the inputs handed to the phasing step.
 """
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pyabpoa as pa
@@ -112,6 +116,38 @@ def test_haplocluster_snp_selection(monkeypatch):
     assert calls[0] == ("qvalue", kept, alleles)
     # balanced tiers: 0.3-0.7 keeps all three (4/10, 5/10, 6/10 are inside)
     assert calls[1] == ("merge", kept, alleles)
+
+
+@pytest.mark.parametrize("seed", ["0", "3"])
+def test_snp_read_set_phasing_orders_two_alts_across_hash_seeds(seed):
+    code = """
+from types import SimpleNamespace
+from ATARVA import snp_utils
+from ATARVA.structures import LocusVariation
+
+reads = list(range(10))
+locus_data = LocusVariation(reads=reads, depth=len(reads), read_alens={r: [30] for r in reads})
+pos = 9901
+cooper = SimpleNamespace(
+    args=SimpleNamespace(snp_dist=100, snp_qual=20, snp_count=5, amplicon=False, phased_frac=0.6, cluster_frac=0.2),
+    cooper_loci_info={'L': SimpleNamespace(start=10000, end=10030)},
+    cooper_loci_data={'L': locus_data},
+    cooper_read_data={r: SimpleNamespace(snps={pos}) for r in reads},
+    cooper_snp_data={pos: SimpleNamespace(
+        sub={'T': set(reads[5:]), 'A': set(reads[:5])}, ref=set(), qual={r: 30 for r in reads}, cov=len(reads),
+    )},
+)
+# Force the read-set fallback so this exercises the order that seeds its two clusters.
+snp_utils.qvalue_phasing = lambda *args: -1
+assert snp_utils.haplocluster_reads(cooper, 'L') == pos
+assert locus_data.is_genotyped
+assert tuple(map(set, locus_data.hap_read_sets)) == (set(reads[:5]), set(reads[5:]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent,
+        env={**os.environ, "PYTHONHASHSEED": seed}, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 # ---------------------------------------------------------------- consensus length filter: majority bypass

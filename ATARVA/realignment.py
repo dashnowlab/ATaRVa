@@ -7,7 +7,7 @@ import ATARVA.pyssw   as pyssw
 import ATARVA.ssw_lib as ssw_lib
 from   ATARVA.alignment_memory import large_alignment
 
-SSW_TRACE_LOCK_BYTES = 256 * 1024**2
+SSW_TRACE_LOCK_BYTES = 1024**3  # 1 GiB, the threshold for using a byte per traceback cell
 SSW_TRACE_INT_MAX = (1 << 31) - 1
 SSW_SCORE_MAX = (1 << 15) - 1
 
@@ -46,7 +46,7 @@ class Inputs:
         self.query = query  # Set your query file path
 
 
-def stripSW(args, case):
+def stripSW(args, case, *, force_parasail=False):
     """Return a local alignment with inclusive target and query endpoints."""
     query_len, target_len = len(args.query), len(args.target)
     if not query_len or not target_len:
@@ -54,18 +54,18 @@ def stripSW(args, case):
 
     # SSW doubles its band up to the aligned length. The bundled library
     # computes (2 * band + 1) * query_length * 3 with signed 32-bit arithmetic.
-    max_band = max(query_len, target_len)
+    max_band    = max(query_len, target_len)
     trace_bytes = (2 * max_band + 1) * query_len * 3
     # Its SIMD scores also saturate at INT16_MAX, which can invalidate traceback.
     use_parasail = (
         trace_bytes > SSW_TRACE_INT_MAX
         or min(query_len, target_len) * args.nMatch >= SSW_SCORE_MAX
     )
+    trace = _parasail_trace if use_parasail or force_parasail else _ssw_trace
     if use_parasail or trace_bytes >= SSW_TRACE_LOCK_BYTES:
         with large_alignment():
-            trace = _parasail_trace if use_parasail else _ssw_trace
             return trace(args, case)
-    return _ssw_trace(args, case)
+    return trace(args, case)
 
 
 def _ssw_trace(args, case):
